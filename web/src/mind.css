@@ -996,6 +996,7 @@
   transition: none;
 }
 [data-motion="reduced"] .image-tile:hover { transform: none; }
+.mind-scroll[data-edge-hover="true"] .mind-extent { cursor: pointer; }
 
 .agent-run-dot {
   display: inline-flex;

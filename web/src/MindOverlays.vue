@@ -8,6 +8,7 @@ const ShortcutGuideDialog = defineAsyncComponent(() => import('./ShortcutGuideDi
 const CanvasOverview = defineAsyncComponent(() => import('./CanvasOverview.vue'))
 const MoveTopicDialog = defineAsyncComponent(() => import('./MoveTopicDialog.vue'))
 const DeleteTopicDialog = defineAsyncComponent(() => import('./DeleteTopicDialog.vue'))
+const EdgePopover = defineAsyncComponent(() => import('./EdgePopover.vue'))
 
 const { ctrl } = defineProps<{ ctrl: MindController }>()
 const s = ctrl.state
@@ -37,6 +38,10 @@ const hideLeaving = (el: Element) => el.setAttribute('aria-hidden', 'true')
     <component :is="s.markContent.value" v-if="s.markAnchor.value && s.activeTask.value"
       :anchor="s.markAnchor.value" :task="s.activeTask.value" :changing="s.props.changing"
       @marks="(task: Task, marks: TaskMarks) => s.emit('marks', task, marks)" @close="ctrl.closeActions" />
+  </Transition>
+  <Transition name="task-menu" @before-leave="hideLeaving">
+    <EdgePopover v-if="s.edgePopover.value" :edge="s.edgePopover.value" :busy="s.busy.value || s.props.changing"
+      @close="ctrl.closeEdgePopover" @jump="ctrl.jumpToEdgeTask" @remove="ctrl.removeEdgeDependency" />
   </Transition>
   <ShortcutGuideDialog v-if="s.help.value" :layout="s.props.layout" @close="ctrl.closeHelp" />
   <MoveTopicDialog v-if="s.chooser.value" :roots="s.chooser.value.roots" :graph="ctrl.moveGraph()"

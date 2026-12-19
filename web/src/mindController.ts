@@ -17,6 +17,7 @@ import { isMac } from './shortcuts.ts'
 import type { TaskMarks, TaskWrite } from './taskUndo.ts'
 import type { CameraFrame } from './useMindCamera.ts'
 import type { CanvasFolds } from './useCanvasFolds.ts'
+import type { EdgePopoverAnchor } from './EdgePopover.vue'
 
 export interface MindState {
   props: {
@@ -50,6 +51,7 @@ export interface MindState {
     prepareFold: () => Promise<unknown> | undefined
     prepareDrop: () => Promise<unknown> | undefined
     dropTools: () => typeof import('./canvasDrop.ts') | undefined
+    clientToScene: (clientX: number, clientY: number) => Point | undefined
   }
   base: ComputedRef<Outline>
   display: ComputedRef<Outline>
@@ -78,6 +80,8 @@ export interface MindState {
   menuAnchor: ShallowRef<{ view: DOMRectReadOnly; bounds: DOMRectReadOnly; statusOnly: boolean } | undefined>
   markContent: ShallowRef<Component | undefined>
   markAnchor: ShallowRef<{ view: DOMRectReadOnly; bounds: DOMRectReadOnly } | undefined>
+  edgePopover: ShallowRef<EdgePopoverAnchor | undefined>
+  edgeHover: Ref<boolean>
   notice: Ref<string>
   dragged: ShallowRef<{ source: string; branches: Task[]; keys: Set<string> } | undefined>
   drop: ShallowRef<BranchDrop | undefined>
@@ -110,6 +114,8 @@ export function createMindController(s: MindState) {
   const loadMove = () => import('./topicMove.ts')
   const loadDraft = () => import('./inlineDraftRecord.ts')
   const loadMindAct = () => import('./mindActions.ts')
+  let edgeHitMod: typeof import('./edgeHitTest.ts') | undefined
+  const loadEdgeHit = () => edgeHitMod ? Promise.resolve(edgeHitMod) : import('./edgeHitTest.ts').then(m => edgeHitMod = m)
 
   const menuOpen = () => Boolean(s.menuAnchor.value || s.markAnchor.value)
   const locked = () => s.busy.value || s.props.changing
@@ -284,7 +290,7 @@ export function createMindController(s: MindState) {
 
   async function blank(event: MouseEvent) {
     if (marqueeSuppressClick) { marqueeSuppressClick = false; return }
-    if (s.camera.wasDrag() || (event.target as HTMLElement).closest('[data-mind-key],button,form')) return
+    if (s.camera.wasDrag() || (event.target as HTMLElement).closest('[data-mind-key],button,form,.edge-popover')) return
     if (!s.inline.value) s.invalidateInlineOpening()
     else if (!await commitInline()) return
     s.active.value = s.scene.value.root.topic.key
@@ -292,6 +298,79 @@ export function createMindController(s: MindState) {
     s.emit('select', null)
     s.closeMenu()
     s.focusViewport()
+  }
+
+  function closeEdgePopover() {
+    s.edgePopover.value = undefined
+    s.focusViewport()
+  }
+
+  function jumpToEdgeTask(taskId: number) {
+    s.edgePopover.value = undefined
+    s.focusTopic(taskId, true)
+  }
+
+  async function removeEdgeDependency(fromTask: Task, toTask: Task) {
+    if (s.busy.value || s.props.changing) return
+    const fresh = s.props.index.tasks.get(toTask.id) ?? toTask
+    if (!fresh.dependsOn.includes(fromTask.id)) { s.edgePopover.value = undefined; return }
+    const { buildDetailsWithoutDependency } = await loadEdgeHit()
+    s.busy.value = true
+    s.error.value = ''
+    try {
+      await s.props.writeTask(fresh, { kind: 'details', value: buildDetailsWithoutDependency(fresh, fromTask.id) })
+      s.edgePopover.value = undefined
+      s.focusViewport()
+    } catch (e) {
+      s.error.value = message(e)
+    } finally {
+      s.busy.value = false
+    }
+  }
+
+  async function pickEdge(event: MouseEvent) {
+    if (marqueeSuppressClick) { marqueeSuppressClick = false; return }
+    const el = s.camera.viewport.value
+    if (!el || s.camera.wasDrag() || s.inline.value || s.busy.value) { await blank(event); return }
+    const point = s.camera.clientToScene(event.clientX, event.clientY)
+    if (!point) { await blank(event); return }
+    const mod = await loadEdgeHit()
+    const tolerance = Math.max(8, 10 / s.camera.zoom.value)
+    const hit = mod.hitTestDependencyEdge(s.scene.value.links, point, tolerance)
+    if (!hit) { await blank(event); return }
+    event.stopPropagation()
+    s.closeMenu()
+    s.edgePopover.value = {
+      fromKey: hit.link.from.topic.key,
+      toKey: hit.link.to.topic.key,
+      fromTask: hit.fromTask,
+      toTask: hit.toTask,
+      kind: hit.kind,
+      style: hit.link.style as 'resolved' | 'pending',
+      view: el.getBoundingClientRect(),
+      clientX: event.clientX,
+      clientY: event.clientY,
+    }
+  }
+
+  function hoverEdge(event: PointerEvent) {
+    if (event.pointerType === 'touch' || s.inline.value || s.dragged.value || s.marquee.value) {
+      if (s.edgeHover.value) s.edgeHover.value = false
+      return
+    }
+    const target = event.target as Element | null
+    if (target?.closest('[data-mind-key],button,form,.edge-popover')) {
+      if (s.edgeHover.value) s.edgeHover.value = false
+      return
+    }
+    if (!edgeHitMod) {
+      if (s.scene.value.links.some(link => link.style === 'resolved' || link.style === 'pending')) void loadEdgeHit()
+      return
+    }
+    const point = s.camera.clientToScene(event.clientX, event.clientY)
+    if (!point) { if (s.edgeHover.value) s.edgeHover.value = false; return }
+    const hit = edgeHitMod.hitTestDependencyEdge(s.scene.value.links, point, Math.max(8, 10 / s.camera.zoom.value))
+    s.edgeHover.value = Boolean(hit)
   }
 
   function getDragCtrl() {
@@ -484,7 +563,7 @@ export function createMindController(s: MindState) {
     openActions, openMarks, closeActions, closeHelp, closeOverview, toggleOverview,
     showCompleted, foldCompleted, toggle, start, rename, resumeInline, commitInline,
     selectNode, move, arrange, focusBranch, setStatus, toggleDone, markTask,
-    beginResize, resizeCard, blank, startDrag, stopDrag, refreshDrop, handleBranchDrag, leaveCanvasDrag,
+    beginResize, resizeCard, blank, pickEdge, hoverEdge, closeEdgePopover, jumpToEdgeTask, removeEdgeDependency, startDrag, stopDrag, refreshDrop, handleBranchDrag, leaveCanvasDrag,
     openMove, deletedTopic, cancelDeletion, menuEmit, menuMarks, showDetails, inspectCard, copyBranch, copyDeepLink, cloneBranch, beginMarquee, pasteBranch,
     leaveScope: () => { inlineEditor?.leave() },
     dispose: () => { inlineEditor?.dispose(); dragCtrl?.dispose() },

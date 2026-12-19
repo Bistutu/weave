@@ -38,8 +38,8 @@ import {
   shortCommitSha,
   submitTaskReview,
 } from '../web/src/taskRuns.ts'
-import { connectWorkspaceEvents, workspaceRevisionsURL } from '../web/src/useWorkspaceSync.ts'
-import type { EventStreamLike } from '../web/src/useWorkspaceSync.ts'
+import { connectWorkspaceEvents, workspaceRevisionsURL } from '../web/src/workspaceEvents.ts'
+import type { EventStreamLike } from '../web/src/workspaceEvents.ts'
 import { runCloseInspector, runFocusTaskResult, runLocateInDiagram, runSwitchView } from '../web/src/workspaceActions.ts'
 import type { AppActionHost } from '../web/src/workspaceActions.ts'
 import { handleWorkspaceKey } from '../web/src/workspaceKeyboard.ts'

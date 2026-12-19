@@ -898,4 +898,17 @@ export const enMessages: Record<string, string> = {
   速记任务: 'Capture task',
   '复制 weave:// 链接': 'Copy weave:// Link',
   '已复制 weave:// 链接': 'Copied weave:// Link',
+
+  // Dependency Edge Popover
+  依赖关系: 'Dependency',
+  阻塞: 'Blocks',
+  等待: 'Waits for',
+  发现自: 'Discovered from',
+  前置已完成: 'Prerequisite done',
+  待前置完成: 'Waiting on prerequisite',
+  依赖连线两端任务: 'Connected tasks',
+  跳转到前置任务: 'Jump to prerequisite',
+  跳转到后置任务: 'Jump to dependent',
+  后置任务: 'Dependent',
+  移除依赖: 'Remove dependency',
 }

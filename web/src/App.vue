@@ -6,7 +6,7 @@ import { workspaceViews } from './workspaceViews'
 import type { MainWorkspaceView } from './workspaceViews'
 import { launchWorkspace, recallWorkspace, rememberWorkspace } from './workspaceSession'
 import { useWorkspacePreferences } from './useWorkspacePreferences'
-import { connectWorkspaceEvents, useWorkspaceSync, workspaceChannel } from './useWorkspaceSync'
+import { useWorkspaceSync, workspaceChannel } from './useWorkspaceSync'
 import { useMotionPreference, useMediaQuery } from './useMotionPreference'
 import { useThemePreference } from './useThemePreference'
 import { t } from './locale'
@@ -24,6 +24,8 @@ import type { SearchMatch } from './workspaceSearch'
 import type { QuickCapturePreset } from './deepLinks'
 import type { WorkspaceController } from './workspaceController'
 
+const loadSidebar = () => import('./WorkspaceSidebar.vue')
+const WorkspaceSidebar = defineAsyncComponent(loadSidebar)
 const WorkspaceDialogs = defineAsyncComponent(() => import('./WorkspaceDialogs.vue'))
 const WorkspaceOptions = defineAsyncComponent(() => import('./WorkspaceOptions.vue'))
 const WorkspaceNotice = defineAsyncComponent(() => import('./WorkspaceNotice.vue'))
@@ -40,7 +42,6 @@ const viewEntries = [
   { view: 'today' as const, icon: 'ready' as const, key: '' },
   { view: 'review' as const, icon: 'overview' as const, key: '' },
 ] as const
-const quickLinks = [{ filter: 'all', icon: 'overview' }, { filter: 'ready', icon: 'ready' }, { filter: 'blocked', icon: 'blocked' }] as const
 
 const { preferences, updatePreferences } = useWorkspacePreferences()
 const windowEvents = new AbortController()
@@ -65,6 +66,7 @@ const error = ref('')
 function readWorkspace(revision?: number) {
   const deps = [
     folds.restoring,
+    sidebarDocked.value && loadSidebar(),
     state.view === 'leaves' && !terminals.value && loadTerminals(),
     projectionPending.value && loadOutlineProjections(),
     state.view === 'map' && !dagreLayout.value && loadDagreLayout(),
@@ -86,7 +88,6 @@ const navOpen = ref(false)
 const canDockSidebar = useMediaQuery('(min-width: 820px)')
 const sidebarDocked = computed(() => canDockSidebar.value && preferences.value.sidebarPinned)
 const sidebarOverlay = computed(() => navOpen.value && !sidebarDocked.value)
-const sidebarToggleLabel = computed(() => t(sidebarDocked.value ? '取消固定侧栏' : '关闭工作区导航'))
 watch(sidebarDocked, docked => { if (docked) navOpen.value = false })
 const searchOpen = ref(false)
 const workspaceOverlay = ref<HTMLElement>()
@@ -95,6 +96,7 @@ const optionsButton = ref<HTMLButtonElement>()
 const searchButton = ref<HTMLButtonElement>()
 const optionsOpen = ref(false)
 const navButton = ref<HTMLButtonElement>()
+const setSidebarNavButton = (el: HTMLButtonElement | null) => { if (el) navButton.value = el }
 const emptyAdd = ref<HTMLButtonElement>()
 const search = ref<HTMLInputElement>()
 const searchHasFocus = () => document.activeElement === search.value
@@ -110,7 +112,6 @@ const settingsOpen = ref(false)
 const paletteOpen = ref(false)
 const interopDialog = shallowRef<{ projectId?: number; tab?: 'export' | 'import' }>()
 const quickCaptureDialog = shallowRef<QuickCapturePreset>()
-const archivedExpanded = ref(false)
 const editor = shallowRef<EditorState>()
 const projectMenu = shallowRef<{ project: Project; e: MouseEvent | KeyboardEvent }>()
 const ctrl = shallowRef<WorkspaceController>()
@@ -277,12 +278,15 @@ onMounted(() => {
     ['parallel:command', (e: Event) => act('desktopCommand', e)], ['weave:deeplink', (e: Event) => act('handleDeepLink', (e as CustomEvent<unknown>).detail)], ['focus', () => snapshot.value && refresh()],
   ] as const) window.addEventListener(n, fn as EventListener, opt)
   if (typeof BroadcastChannel !== 'undefined') (channel = new BroadcastChannel(workspaceChannel)).onmessage = ({ data }) => { void receiveNotice(data) }
-  agentEvents = connectWorkspaceEvents({
-    resolveURL: workspaceResourceURL,
-    getRevision: () => snapshot.value?.revision,
-    onNotice: data => { void receiveNotice(data) },
-    onFallback: () => { void refresh() },
-  })
+  void import('./workspaceEvents').then(m => {
+    if (disposed) return
+    agentEvents = m.connectWorkspaceEvents({
+      resolveURL: workspaceResourceURL,
+      getRevision: () => snapshot.value?.revision,
+      onNotice: data => { void receiveNotice(data) },
+      onFallback: () => { void refresh() },
+    })
+  }, () => undefined)
   void refresh().then(() => nextTick(() => {
     if (snapshot.value) {
       performance.mark('parallel-workspace-ready')
@@ -310,83 +314,19 @@ onUnmounted(() => { if (editor.value?.type === 'task') editor.value.draft.releas
       <div v-if="sidebarOverlay" class="nav-scrim" aria-hidden="true" @click="act('closeNavigation')"></div>
     </Transition>
     <Transition name="sidebar-panel" @before-leave="hideLeavingPanel">
-      <aside v-if="sidebarOverlay || sidebarDocked" class="sidebar" id="workspace-navigation" :aria-label="t('工作区导航')" :inert="settingsOpen || paletteOpen || !!interopDialog || !!quickCaptureDialog || undefined">
-      <div class="brand">
-        <img src="/brand.svg" alt="" width="39" height="39">
-        <strong>Weave</strong>
-        <button ref="navButton" class="icon-button sidebar-toggle" type="button" data-sidebar-toggle
-          :aria-label="sidebarToggleLabel" :title="sidebarToggleLabel"
-          aria-expanded="true" aria-controls="workspace-navigation" @click="act('run', 'runToggleNavigation')">
-          <Icon :name="sidebarDocked ? 'pin' : 'close'" :size="16" />
-        </button>
-      </div>
-      <nav class="sidebar-scroll">
-        <div class="menu-section view-switch" :aria-label="t('视图')">
-          <button v-for="item in viewEntries" :key="item.view" type="button" class="nav-item"
-            :aria-pressed="state.view === item.view" :aria-keyshortcuts="item.key || undefined" @click="act('switchView', item.view)">
-            <Icon :name="item.icon" :size="17" /><span>{{ t(workspaceViews[item.view]) }}</span><kbd v-if="item.key" aria-hidden="true">{{ item.key }}</kbd>
-          </button>
-        </div>
-        <div class="nav-group">
-          <h2>{{ t('工作区') }}</h2>
-          <button v-for="item in quickLinks" :key="item.filter" class="nav-item" type="button"
-            :aria-current="!project && !state.branch && state.filter === item.filter && !state.priority && !state.query && !state.owner ? 'page' : undefined"
-            @click="act('navigateScope', item.filter, null)">
-            <Icon :name="item.icon" :size="17" />
-            <span>{{ t(filterLabels[item.filter]) }}</span>
-            <small v-if="snapshot">{{ counts[item.filter] }}</small>
-          </button>
-        </div>
-        <div class="nav-group projects-group" @dragend="ctrl?.clearProjectHint()">
-          <div class="nav-group-header">
-            <h2>{{ t('项目') }}</h2>
-            <button class="icon-button" :aria-label="t('新建项目')" :title="t('新建项目')" :disabled="!snapshot" @click="act('editProject')"><Icon name="plus" :size="17" /></button>
-          </div>
-          <div v-for="p in activeProjects" :key="p.id" class="project-row">
-            <button class="nav-item project-item" type="button" draggable="true"
-              aria-keyshortcuts="F2 Shift+F10 Alt+ArrowUp Alt+ArrowDown" :title="t('{name} · 拖动排序，右键菜单', { name: p.name })"
-              :aria-current="project?.id === p.id ? 'page' : undefined" @click="act('navigateScope', 'all', p.id)"
-              @contextmenu.prevent="projectMenu = { project: p, e: $event }" @keydown="ctrl?.projectKey($event, p)"
-              @dragstart="act('startProjectDrag', $event, p.id)" @dragover="ctrl?.projectDrop($event, p.id)"
-              @dragleave="ctrl?.clearProjectHint($event)" @drop="ctrl?.projectDrop($event, p.id)">
-              <span class="project-glyph" :data-color="p.color"><Icon name="project" :size="13" /></span>
-              <span :title="p.name">{{ p.name }}</span>
-              <small>{{ counts.projects.get(p.id) ?? 0 }}</small>
-            </button>
-            <button type="button" class="icon-button project-row-more" :aria-label="t('项目操作')"
-              :title="t('项目操作')" @click.stop="projectMenu = { project: p, e: $event }"><Icon name="menu" :size="14" /></button>
-          </div>
-          <div v-if="archivedProjects.length" class="archived-projects">
-            <button type="button" class="archived-projects-toggle" :aria-expanded="archivedExpanded"
-              @click="archivedExpanded = !archivedExpanded">
-              <Icon name="chevron" :size="12" :class="{ rotated: archivedExpanded }" />
-              <span>{{ t('已归档项目') }}</span>
-              <small>{{ archivedProjects.length }}</small>
-            </button>
-            <div v-if="archivedExpanded" class="archived-projects-list">
-              <div v-for="p in archivedProjects" :key="p.id" class="project-row">
-                <button class="nav-item project-item archived-project-item" type="button"
-                  :aria-current="project?.id === p.id ? 'page' : undefined" @click="act('navigateScope', 'all', p.id)"
-                  @contextmenu.prevent="projectMenu = { project: p, e: $event }">
-                  <span class="project-glyph" :data-color="p.color"><Icon name="project" :size="13" /></span>
-                  <span :title="p.name">{{ p.name }}</span>
-                  <small>{{ counts.projects.get(p.id) ?? 0 }}</small>
-                </button>
-                <button type="button" class="icon-button project-row-more" :aria-label="t('项目操作')"
-                  :title="t('项目操作')" @click.stop="projectMenu = { project: p, e: $event }"><Icon name="menu" :size="14" /></button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </nav>
-      <div class="sidebar-footer">
-        <button type="button" class="nav-item" @click="act('openSettings')">
-          <Icon name="settings" :size="16" /><span>{{ t('设置') }}</span>
-        </button>
-        <button v-if="mind" type="button" class="icon-button sidebar-help" :aria-label="t('导图快捷键')" :title="t('导图快捷键') + ' · ?'"
-          @click="act('run', 'runOpenHelp')"><Icon name="keys" :size="16" /></button>
-      </div>
-      </aside>
+      <WorkspaceSidebar v-if="sidebarOverlay || sidebarDocked"
+        :state :sidebar-docked="sidebarDocked" :has-snapshot="Boolean(snapshot)" :has-mind="Boolean(mind)"
+        :inert="Boolean(settingsOpen || paletteOpen || interopDialog || quickCaptureDialog)"
+        :project :active-projects="activeProjects" :archived-projects="archivedProjects" :counts :ctrl
+        :set-nav-button="setSidebarNavButton"
+        @toggle-navigation="act('run', 'runToggleNavigation')"
+        @switch-view="v => act('switchView', v)"
+        @navigate-scope="(f, pid) => act('navigateScope', f, pid)"
+        @edit-project="act('editProject')"
+        @project-menu="p => { projectMenu = p }"
+        @start-project-drag="(e, id) => act('startProjectDrag', e, id)"
+        @open-settings="act('openSettings')"
+        @open-help="act('run', 'runOpenHelp')" />
     </Transition>
 
     <main class="main-workspace" :class="{ inspecting: showInspector }" :inert="sidebarOverlay || settingsOpen || paletteOpen || !!interopDialog || !!quickCaptureDialog || undefined">

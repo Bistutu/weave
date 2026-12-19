@@ -28,6 +28,7 @@ import { diagramViewLabels } from './workspaceViews'
 import { t } from './locale'
 import type { InlineEdit } from './inlineDraft'
 import type { MindController, MindState } from './mindController'
+import type { EdgePopoverAnchor } from './EdgePopover.vue'
 
 const MindOverlays = defineAsyncComponent(() => import('./MindOverlays.vue'))
 const CanvasZoomControls = defineAsyncComponent(() => import('./CanvasZoomControls.vue'))
@@ -83,6 +84,8 @@ const menuOpen = computed(() => !!menuAnchor.value || !!markAnchor.value)
 let menuRequest = 0
 const markContent = shallowRef<Component>()
 const markAnchor = shallowRef<{ view: DOMRectReadOnly; bounds: DOMRectReadOnly }>()
+const edgePopover = shallowRef<EdgePopoverAnchor>()
+const edgeHover = ref(false)
 const notice = ref('')
 const dragged = shallowRef<{ source: string; branches: Task[]; keys: Set<string> }>()
 const drop = shallowRef<BranchDrop>()
@@ -151,6 +154,7 @@ const camera = useMindCamera(scene, active, inlineKey, () => props.motion, () =>
   hover: () => dragged.value ? undefined : hoveredTopic.value,
   index: () => props.index,
   cardFontSize: () => props.cardFontSize,
+  selectedEdge: () => edgePopover.value && { fromKey: edgePopover.value.fromKey, toKey: edgePopover.value.toKey },
 })
 const { viewport, canvas, visible, viewportX, viewportWidth, bounds, dragging, zoom, origin, extent, frame, poses, ghosts, faded, pulseStart, flowing, tracedNodes } = camera
 const lodMode = computed(() => zoom.value < .55 && !inline.value)
@@ -204,7 +208,7 @@ const ruler = computed(() => {
 const activeTopic = computed(() => scene.value.nodes.get(active.value)?.topic)
 const activeTask = computed(() => activeTopic.value?.task)
 const hasOverlays = computed(() => Boolean(overviewOpen.value || help.value || chooser.value || pendingDeletion.value ||
-  (menuAnchor.value && activeTopic.value) || (markAnchor.value && activeTask.value)))
+  edgePopover.value || (menuAnchor.value && activeTopic.value) || (markAnchor.value && activeTask.value)))
 const locked = computed(() => busy.value || props.changing)
 function groupForTask(key: string) {
   const group = completionGroups.value?.byTask.get(key)
@@ -214,7 +218,7 @@ function completedCount(key: string) {
   const group = groupForTask(key)
   return group && completedCollectKey(group, active.value, hoveredTopic.value, visibleKeys.value) === key ? group.members.length : 0
 }
-function closeMenu() { ++menuRequest; menuAnchor.value = undefined; markAnchor.value = undefined }
+function closeMenu() { ++menuRequest; menuAnchor.value = undefined; markAnchor.value = undefined; edgePopover.value = undefined }
 function revealCompleted(key: string) {
   const group = scene.value.foldedTasks?.get(key)
   if (group) revealedColumns.value = new Set([...revealedColumns.value, group])
@@ -257,7 +261,7 @@ const mindState: MindState = {
   props, emit: emit as (event: string, ...args: unknown[]) => void, camera, base, display, scene, diagramKey, reviewing, solo,
   active, activeTopic, activeTask, selectedKeys, revealedColumns, resizing, inline, openingInline, InlineTopicForm, text,
   busy, error, conflict, help, overviewOpen, chooser, pendingDeletion, menuContent, menuAnchor, markContent, markAnchor,
-  notice, dragged, drop, dragPoint, promoteState, hoveredTopic, openedForDrag, marquee, groupForTask, choose, revealCompleted,
+  edgePopover, edgeHover, notice, dragged, drop, dragPoint, promoteState, hoveredTopic, openedForDrag, marquee, groupForTask, choose, revealCompleted,
   focusTopic, focusViewport, closeMenu, invalidateInlineOpening,
   setInlineRequest: req => { inlineRequest = req }, getInlineRequest: () => inlineRequest,
   nextMenuRequest: () => ++menuRequest, getMenuRequest: () => menuRequest,
@@ -284,9 +288,12 @@ watch(scene, (next, previous) => {
   if (selectedKeys.value && [...selectedKeys.value].some(key => !next.nodes.has(key))) {
     selectedKeys.value = new Set([...selectedKeys.value].filter(key => next.nodes.has(key)))
   }
+  if (edgePopover.value && !next.links.some(l => l.from.topic.key === edgePopover.value!.fromKey && l.to.topic.key === edgePopover.value!.toKey)) {
+    edgePopover.value = undefined
+  }
 })
 function dismissOutside(event: PointerEvent) {
-  if (event.target instanceof Element && !event.target.closest('.mind-menu-list, .mark-popover, .topic-more, .mind-complete, .mind-react, .mind-priority, .marker-add')) closeMenu()
+  if (event.target instanceof Element && !event.target.closest('.mind-menu-list, .mark-popover, .edge-popover, .topic-more, .mind-complete, .mind-react, .mind-priority, .marker-add')) closeMenu()
 }
 onMounted(() => {
   void loadCtrl().then(c => c?.resumeInline())
@@ -340,7 +347,19 @@ function onExtentClick(event: MouseEvent) {
       return
     }
   }
+  if (!camera.wasDrag() && !inline.value && !(event.target as Element | null)?.closest('[data-mind-key],button,form,.edge-popover') &&
+    scene.value.links.some(link => link.style === 'resolved' || link.style === 'pending')) {
+    act('pickEdge', event)
+    return
+  }
   act('blank', event)
+}
+function onExtentPointerMove(event: PointerEvent) {
+  if (props.layout === 'map' || scene.value.links.some(link => link.style === 'resolved' || link.style === 'pending')) {
+    ctrl.value?.hoverEdge(event)
+  } else if (edgeHover.value) {
+    edgeHover.value = false
+  }
 }
 const connectCanvas = (el: Element | ComponentPublicInstance | null) => { canvas.value = el instanceof HTMLCanvasElement ? el : undefined }
 const stateFor = (node: MindNode) => node.topic.task ? taskState(node.topic.task, props.index) : undefined
@@ -393,7 +412,7 @@ defineExpose({
     <div class="mind-stage" :data-background="background">
       <div ref="viewport" class="mind-scroll" :class="{ dragging }" data-testid="mind-scroll"
         :data-layout="layout" :data-mind-layout="mindLayout || 'right'" :data-moving="!!poses" :data-pulsing="pulseStart !== undefined"
-        :data-flowing="flowing || undefined" :data-lod="lodMode || undefined"
+        :data-flowing="flowing || undefined" :data-lod="lodMode || undefined" :data-edge-hover="edgeHover || undefined"
         :aria-busy="!!openingInline || undefined"
         :data-drag-preview="dragPoint ? (promoteState?.ready ? 'root' : drop ? 'target' : 'free') : undefined"
         tabindex="0" role="tree" :aria-multiselectable="!reviewing" :aria-label="t(diagramViewLabels[layout].tree)"
@@ -402,7 +421,7 @@ defineExpose({
         @pointerdown="onViewportPointerDown"
         @click.self="onExtentClick"
         @dragover="act('handleBranchDrag', $event)" @dragleave="act('leaveCanvasDrag', $event)" @drop="act('handleBranchDrag', $event)">
-        <div class="mind-extent" role="presentation" :style="{ width: extent.width+'px', height: extent.height+'px' }" @click="onExtentClick">
+        <div class="mind-extent" role="presentation" :style="{ width: extent.width+'px', height: extent.height+'px' }" @click="onExtentClick" @pointermove="onExtentPointerMove" @pointerleave="edgeHover = false">
           <canvas :ref="connectCanvas" class="mind-ink" aria-hidden="true"></canvas>
           <div class="mind-plane" role="presentation" :style="{ left: origin.x+'px', top: origin.y+'px',
             width: scene.width+'px', height: scene.height+'px', transform: 'scale('+zoom+')' }">
